@@ -77,7 +77,7 @@ In PeerSky Mobile, `Keep On This Device…` on an imported playlist saves every 
 
 Publishing needs PeerSky (that is where the drive writes live), on a desktop or a phone. On a phone the web view cannot fetch `hyper://`, so PeerSky gives the page `window.peerskyHyperWrite(url)`, which turns a `hyper://` address into one on the app's own server, and the writes go there. A phone shares the drive while PeerSky is open, and opens it again when PeerTunes starts. Outside PeerSky you can still share folders you synced from a URL. The app accepts `#playlist=` or `?playlist=` (and old `src=` links) with `hyper://`, `ipfs://`, `ipns://` and http(s) sources.
 
-On an iPhone a song in a web view plays at full volume whatever the page sets, so turning the wheel on Now Playing did nothing while a song played. PeerSky on an iPhone gives the page `window.peerskyVolume.change(step)`, which moves the phone's own volume, as the side buttons do, and answers `{ volume }`, which the bar shows. Everywhere else the wheel moves the song's volume.
+On an iPhone a song in a web view plays at full volume whatever the page sets, so turning the wheel on Now Playing did nothing while a song played. PeerSky on an iPhone gives the page `window.peerskyVolume.change(step)`, which moves the phone's own volume, as the side buttons do, and answers `{ volume }`, which the bar shows. While Now Playing is open the page calls `window.peerskyVolume.follow(true)`, and PeerSky sends a `peersky-volume` event with `{ volume }` whenever the phone's volume moves some other way, so the bar follows the side buttons too. Everywhere else the wheel moves the song's volume.
 
 ## Languages
 

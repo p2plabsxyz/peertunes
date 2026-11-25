@@ -65,6 +65,11 @@
         this.dispatchEvent(new CustomEvent("trackerror", { detail: this.current() }));
       });
       audio.volume = 1;
+      // PeerSky on an iPhone says when the phone's volume moved some other way,
+      // the side buttons say, while Now Playing follows it (followVolume).
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("peersky-volume", (e) => this._phoneVolumeMoved(e && e.detail && e.detail.volume));
+      }
 
       this._mediaSession();
     }
@@ -375,6 +380,25 @@
       if (level === null) return;
       this._phoneVolume = level;
       this.dispatchEvent(new CustomEvent("volume"));
+    }
+
+    // Now Playing asks PeerSky to say whenever the phone's volume moves while
+    // it is open, so the bar follows the side buttons too. Nothing elsewhere.
+    followVolume(on) {
+      const phone = phoneVolume();
+      if (!phone || typeof phone.follow !== "function") return;
+      try { phone.follow(on === true); } catch {}
+    }
+
+    // The phone's volume moved without the wheel. A turn still waiting for its
+    // answer gets the last word. A move too small to see only repaints.
+    _phoneVolumeMoved(level) {
+      if (typeof level !== "number" || !Number.isFinite(level) || !phoneVolume()) return;
+      if (this._volumeBusy) return;
+      const before = this.volume;
+      this._phoneVolume = Math.min(1, Math.max(0, level));
+      const moved = Math.abs(this._phoneVolume - before) >= 0.01;
+      this.dispatchEvent(new CustomEvent("volume", { detail: { moved } }));
     }
 
     get playing() {
