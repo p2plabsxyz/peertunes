@@ -1514,8 +1514,13 @@
           const onTrack = () => this.paintTrack();
           const onTime = () => this.paintTime();
           const onState = () => this.paintBadges();
-          // The phone's volume answers a turn of the wheel a moment later.
-          const onVolume = () => this.paintVolume();
+          // The phone's volume answers a turn of the wheel a moment later. When
+          // it moved some other way, the side buttons say, the bar shows it as
+          // a turn would.
+          const onVolume = (e) => {
+            this.paintVolume();
+            if (e && e.detail && e.detail.moved) this._showVolume();
+          };
           ui.player.addEventListener("trackchange", onTrack);
           ui.player.addEventListener("time", onTime);
           ui.player.addEventListener("state", onState);
@@ -1525,7 +1530,9 @@
             () => ui.player.removeEventListener("time", onTime),
             () => ui.player.removeEventListener("state", onState),
             () => ui.player.removeEventListener("volume", onVolume),
+            () => ui.player.followVolume(false),
             () => clearTimeout(this._shufTimer),
+            () => clearTimeout(this._volTimer),
           ];
           // A tap on the mark turns Shuffle on or off. So does the wheel, on
           // the Shuffle stop the center button reaches after scrubbing.
@@ -1540,6 +1547,7 @@
           this.paintTrack();
           this.paintTime();
           this.paintVolume();
+          ui.player.followVolume(true);
           ui.player.refreshVolume();
         },
         destroy() { cleanup.forEach((f) => f()); },
@@ -1661,11 +1669,17 @@
             this._pickShuffle(dir > 0);
             return;
           }
+          ui.player.stepVolume(dir * 0.05);
+          this._showVolume();
+          ui.wheel.tick();
+        },
+        // The bar over the progress, for a moment after the volume moves.
+        // Scrubbing and the Shuffle stop keep their own bar.
+        _showVolume() {
+          if (this.mode === "scrub" || this.mode === "shuffle") return;
           this.mode = "vol";
           this.np.classList.add("volmode");
-          ui.player.stepVolume(dir * 0.05);
           this.paintVolume();
-          ui.wheel.tick();
           clearTimeout(this._volTimer);
           this._volTimer = setTimeout(() => {
             this.np.classList.remove("volmode");

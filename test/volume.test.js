@@ -9,8 +9,22 @@ const path = require("node:path");
 
 const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 
+// A window that can carry PeerSky's peersky-volume event.
+function makeWindow(phone) {
+  const target = new EventTarget();
+  const win = {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+    dispatchEvent: target.dispatchEvent.bind(target),
+  };
+  if (phone) win.peerskyVolume = phone;
+  return win;
+}
+
+const moved = (volume) => global.window.dispatchEvent(new CustomEvent("peersky-volume", { detail: { volume } }));
+
 function loadPT(phone) {
-  global.window = phone ? { peerskyVolume: phone } : {};
+  global.window = makeWindow(phone);
   for (const file of ["../js/library.js", "../js/player.js"]) {
     delete require.cache[require.resolve(file)];
     require(file);
@@ -112,10 +126,65 @@ test("Now Playing reads the phone's volume before the wheel turns, and keeps it 
 
 test("Now Playing turns the wheel through the player, and paints the bar from the volume it answers", () => {
   const ui = read("js/ui.js");
-  assert.match(ui, /ui\.player\.stepVolume\(dir \* 0\.05\);\n\s+this\.paintVolume\(\);/);
+  assert.match(ui, /ui\.player\.stepVolume\(dir \* 0\.05\);\n\s+this\._showVolume\(\);/);
+  assert.match(ui, /_showVolume\(\) \{\n\s+if \(this\.mode === "scrub" \|\| this\.mode === "shuffle"\) return;\n\s+this\.mode = "vol";\n\s+this\.np\.classList\.add\("volmode"\);\n\s+this\.paintVolume\(\);/);
   assert.match(ui, /paintVolume\(\) \{\n\s+this\.els\.vfill\.style\.width = `\$\{ui\.player\.volume \* 100\}%`;/);
   assert.match(ui, /ui\.player\.addEventListener\("volume", onVolume\);/);
   assert.match(ui, /ui\.player\.removeEventListener\("volume", onVolume\)/);
-  assert.match(ui, /this\.paintVolume\(\);\n\s+ui\.player\.refreshVolume\(\);/);
   assert.doesNotMatch(ui, /ui\.player\.audio\.volume/);
+});
+
+test("Now Playing follows the phone's volume while it is open, and shows a move the wheel did not make", () => {
+  const ui = read("js/ui.js");
+  assert.match(ui, /this\.paintVolume\(\);\n\s+ui\.player\.followVolume\(true\);\n\s+ui\.player\.refreshVolume\(\);/);
+  assert.match(ui, /\(\) => ui\.player\.followVolume\(false\),/);
+  assert.match(ui, /if \(e && e\.detail && e\.detail\.moved\) this\._showVolume\(\);/);
+});
+
+test("followVolume asks PeerSky on an iPhone, and does nothing anywhere else", () => {
+  const calls = [];
+  const { player } = makePlayer({ change: () => Promise.resolve({ volume: 0.5 }), follow: (on) => calls.push(on) });
+  player.followVolume(true);
+  player.followVolume(false);
+  player.followVolume("yes");
+  assert.deepEqual(calls, [true, false, false]);
+  // An older PeerSky without follow, and the desktop without either.
+  assert.doesNotThrow(() => makePlayer({ change: () => Promise.resolve(null) }).player.followVolume(true));
+  assert.doesNotThrow(() => makePlayer(null).player.followVolume(true));
+  const { player: broken } = makePlayer({ change: () => Promise.resolve(null), follow: () => { throw new Error("gone"); } });
+  assert.doesNotThrow(() => broken.followVolume(true));
+});
+
+test("the side buttons move the bar: PeerSky's peersky-volume event sets the phone's volume", () => {
+  const { player, audio } = makePlayer({ change: () => Promise.resolve({ volume: 0.5 }), follow() {} });
+  const seen = [];
+  player.addEventListener("volume", (e) => seen.push(e.detail && e.detail.moved));
+  moved(0.3125);
+  assert.equal(player.volume, 0.3125);
+  assert.equal(audio.volume, 1);
+  moved(4);
+  assert.equal(player.volume, 1);
+  for (const bad of ["0.2", NaN, null, undefined, Infinity]) moved(bad);
+  assert.equal(player.volume, 1);
+  // A hair's move repaints the bar without showing it.
+  moved(0.996);
+  assert.equal(player.volume, 0.996);
+  assert.deepEqual(seen, [true, true, false]);
+});
+
+test("a move heard while a turn waits for its answer leaves the turn the last word", async () => {
+  const phone = slowPhone(0.5);
+  const { player } = makePlayer(phone);
+  const turned = player.stepVolume(-0.05);
+  moved(0.9);
+  await phone.answer();
+  await turned;
+  assert.equal(Math.round(player.volume * 100), 45);
+});
+
+test("without PeerSky's phone volume a peersky-volume event changes nothing", () => {
+  const { player, audio, events } = makePlayer(null);
+  moved(0.2);
+  assert.equal(player.volume, audio.volume);
+  assert.equal(events(), 0);
 });
