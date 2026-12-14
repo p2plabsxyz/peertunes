@@ -615,9 +615,13 @@
       }).catch(() => {});
     }
 
+    // A source added again keeps what is known of it, kept on the device
+    // included. Writing it over lost that after the next restart.
     async _rememberSource(url) {
-      await idb(this.db, "sources", "readwrite", (s) => s.put({ url, added: Date.now() }));
-      if (!this.sources.find((s) => s.url === url)) this.sources.push({ url, added: Date.now() });
+      if (this.sources.some((s) => s.url === url)) return;
+      const source = { url, added: Date.now() };
+      await idb(this.db, "sources", "readwrite", (s) => s.put(source));
+      this.sources.push(source);
     }
 
     // Waits on a drive, and says it is still looked for once that takes a
@@ -948,10 +952,13 @@
     // ---- folders the host keeps on the device ----
 
     // On the phone every imported hyper:// folder is kept on the device. One
-    // that was kept and no longer is was removed there, in Settings, P2P Data,
-    // so its songs go too and the library only lists what is still here. A
-    // folder is marked once the host reports it kept, so one that never was is
-    // left alone. A host that cannot keep folders has no peerskyKeptFolders.
+    // the person removed there, in Settings, P2P Data, takes its songs with
+    // it, so the library only lists what is still here. Only a removal does:
+    // a folder the host does not list (a list it could not read, a link
+    // spelled another way, a drive not reached yet after a restart) keeps
+    // its songs, which a check as the app opens used to wipe. A folder is
+    // marked once the host reports it kept, so one that never was is left
+    // alone. A host that cannot keep folders has no peerskyKeptFolders.
     async syncKeptSources() {
       if (typeof window === "undefined" || typeof window.peerskyKeptFolders !== "function") return 0;
       const hyper = this.sources.filter((s) => /^hyper:\/\//i.test(s.url || ""));
@@ -959,11 +966,12 @@
       const res = await Promise.resolve(window.peerskyKeptFolders(hyper.map((s) => s.url))).catch(() => null);
       if (!res || !res.ok || !Array.isArray(res.kept)) return 0;
       const kept = new Set(res.kept);
+      const removedThere = new Set(Array.isArray(res.removed) ? res.removed : []);
       let removed = 0;
       for (const source of hyper) {
         if (kept.has(source.url)) {
           if (!source.kept) await this._markKept(source);
-        } else if (source.kept) {
+        } else if (source.kept && removedThere.has(source.url)) {
           removed += await this.forgetSource(source.url);
         }
       }
