@@ -75,6 +75,10 @@
     return err;
   }
 
+  // A folder of a drive, as opposed to one song in it: what can be filed
+  // under a playlist and kept on the device.
+  const isDriveFolder = (url) => /^hyper:\/\//i.test(url || "") && !PT.isAudioName(String(url).split(/[?#]/)[0]);
+
   function buildManifest(name, entries) {
     return {
       app: "peertunes",
@@ -624,6 +628,20 @@
       this.sources.push(source);
     }
 
+    // The playlist a source's songs are filed under, made the first time when
+    // create is set. A Rescan adds to it, and never brings back one deleted.
+    async _fileUnder(sourceUrl, name, ids, create = true) {
+      let pl = Array.from(this.playlists.values()).find((p) => p.sourceUrl === sourceUrl);
+      if (!pl && !create) return null;
+      if (!pl) pl = await this.createPlaylist(name, { sourceUrl });
+      let grew = false;
+      for (const id of ids) {
+        if (!pl.trackIds.includes(id)) { pl.trackIds.push(id); grew = true; }
+      }
+      if (grew) await this._savePlaylist(pl);
+      return pl;
+    }
+
     // Waits on a drive, and says it is still looked for once that takes a
     // while: a drive nobody has read yet waits on PeerSky finding someone.
     async _whileLooking(task) {
@@ -661,10 +679,15 @@
         // was already here is still a source, and only remembering it when
         // something was new left it out of Rescan for good.
         if (remember) await this._rememberSource(url);
-        // A host that can keep a drive on the device does it now. Starting the
+        // A drive's folder goes under a playlist of its name, as a shared
+        // playlist does, which is where it is kept on the device from.
+        if (res.ids.length && isDriveFolder(url)) await this._fileUnder(url, share.name, res.ids, remember);
+        // A host that keeps every imported drive on the device, and lists them
+        // in its settings (PeerSky on a phone), does it now. Starting the
         // download while listings were still being read slowed them down, and
-        // nested folders came back empty.
-        if (res.ids.length && /^hyper:\/\//i.test(url) && typeof window.peerskyKeepOffline === "function") {
+        // nested folders came back empty. Anywhere else it is kept when asked.
+        if (res.ids.length && /^hyper:\/\//i.test(url) && typeof window.peerskyKeepOffline === "function" &&
+            typeof window.peerskyKeptFolders === "function") {
           Promise.resolve(window.peerskyKeepOffline(url))
             .then((kept) => (kept && kept.ok ? this.markSourceKept(url) : null))
             .catch(() => {});
@@ -699,8 +722,9 @@
         }
       } catch {}
       const files = await this._collectUrls(url, state);
+      // Named after its folder. A whole drive has no name but its key.
       const segs = base.split("/").filter(Boolean);
-      const name = decodeSafe(segs[segs.length - 1] || "") || tKey(SHARED_PLAYLIST);
+      const name = (segs.length > 2 && decodeSafe(segs[segs.length - 1])) || tKey(SHARED_PLAYLIST);
       return { url, name, files };
     }
 
@@ -715,13 +739,7 @@
         if (!res.ids.length) {
           throw res.unreachable === share.files.length ? importError(share.url, { rootError: true }) : new Error("nothing imported");
         }
-        let pl = Array.from(this.playlists.values()).find((p) => p.sourceUrl === share.url);
-        if (!pl) pl = await this.createPlaylist(share.name, { sourceUrl: share.url });
-        let grew = false;
-        for (const id of res.ids) {
-          if (!pl.trackIds.includes(id)) { pl.trackIds.push(id); grew = true; }
-        }
-        if (grew) await this._savePlaylist(pl);
+        const pl = await this._fileUnder(share.url, share.name, res.ids);
         await this._rememberSource(share.url);
         return { added: res.added, found: res.ids.length, playlist: pl };
       } finally {

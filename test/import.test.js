@@ -156,6 +156,8 @@ function importer({ files = [], state = {}, imported = files } = {}) {
   const lib = Object.create(L.Library.prototype);
   lib.sources = [];
   lib.playlists = new Map();
+  lib.made = [];
+  lib.kept = [];
   lib.db = null;
   lib.resolveShared = async (url, out) => {
     Object.assign(out, state);
@@ -164,9 +166,11 @@ function importer({ files = [], state = {}, imported = files } = {}) {
   };
   lib._importUrls = async () => ({ added: imported.length, ids: imported.map((u) => "u" + u), unreachable: files.length - imported.length });
   lib._rememberSource = async (url) => { if (!lib.sources.some((s) => s.url === url)) lib.sources.push({ url }); };
+  lib.markSourceKept = async (url) => { lib.kept.push(url); };
   lib.createPlaylist = async (name, opts) => {
     const pl = { id: "p" + lib.playlists.size, name, trackIds: [], ...opts };
     lib.playlists.set(pl.id, pl);
+    lib.made.push(name);
     return pl;
   };
   lib._savePlaylist = async () => {};
@@ -184,6 +188,71 @@ test("a folder whose songs did not answer is unreachable, not empty", async () =
   await assert.rejects(empty.addUrl("hyper://drive/notes/"), { code: "EMPTY" });
   const unread = importer({ files: ["hyper://drive/a.mp3"], imported: [] });
   await assert.rejects(unread.addUrl("hyper://drive/"), { code: "UNREACHABLE" });
+});
+
+// "Keep On This Device" lives on a playlist, and a hyper:// link from Open
+// URL made none, so it was never offered for one.
+test("a drive's folder goes under a playlist of its name, made once", async (t) => {
+  t.after(() => { delete global.window; });
+  global.window = {};
+  const files = ["hyper://drive/just%20again/a.mp3", "hyper://drive/just%20again/b.mp3"];
+  const lib = importer({ files });
+  assert.deepEqual(await lib.addUrl("hyper://drive/just%20again/"), { added: 2, found: 2, partial: false });
+  assert.deepEqual(lib.made, ["just again"]);
+  const pl = [...lib.playlists.values()][0];
+  assert.equal(pl.sourceUrl, "hyper://drive/just%20again/");
+  assert.deepEqual(pl.trackIds, files.map((u) => "u" + u));
+
+  // Again, and from Rescan: the same playlist, nothing made twice.
+  await lib.addUrl("hyper://drive/just%20again/");
+  await lib.addUrl("hyper://drive/just%20again/", { remember: false });
+  assert.deepEqual(lib.made, ["just again"]);
+
+  // A Rescan never brings back a playlist that was deleted.
+  lib.playlists.clear();
+  await lib.addUrl("hyper://drive/just%20again/", { remember: false });
+  assert.deepEqual(lib.made, ["just again"]);
+
+  // One song is not a folder, and an http folder cannot be kept.
+  const one = importer({ files: ["hyper://drive/a.mp3"] });
+  await one.addUrl("hyper://drive/a.mp3");
+  const web = importer({ files: ["https://example.com/music/a.mp3"] });
+  await web.addUrl("https://example.com/music/");
+  assert.deepEqual([...one.made, ...web.made], []);
+});
+
+// The playlist an import makes is named after its folder, and a whole drive,
+// which has no name but its key, gets the name a shared playlist gets.
+test("a folder's playlist takes the folder's name, a drive's a plain one", async (t) => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = async () => new Response("", { status: 404 });
+  const lib = Object.create(L.Library.prototype);
+  lib._looking = () => {};
+  lib._collectUrls = async () => ["x.mp3"];
+  const name = async (url) => (await lib.resolveShared(url)).name;
+  assert.equal(await name("hyper://ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/just%20again/"), "just again");
+  assert.equal(await name("hyper://drive/music/disc%202"), "disc 2");
+  assert.equal(await name("hyper://ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/"), "Shared Playlist");
+  assert.equal(await name("hyper://drive"), "Shared Playlist");
+});
+
+// PeerSky on a phone keeps every imported drive and lists it in its settings.
+// On a desktop, where nothing lists it, a folder is kept when asked.
+test("only a host that lists kept folders keeps an import on its own", async (t) => {
+  t.after(() => { delete global.window; });
+  const asked = [];
+  const keep = async (url) => { asked.push(url); return { ok: true }; };
+  global.window = { peerskyKeepOffline: keep, peerskyKeepSongs: async () => ({ ok: true }) };
+  const desktop = importer({ files: ["hyper://drive/music/a.mp3"] });
+  await desktop.addUrl("hyper://drive/music/");
+  global.window = { peerskyKeepOffline: keep, peerskyKeptFolders: async () => ({ ok: true, kept: [] }) };
+  const phone = importer({ files: ["hyper://drive/music/a.mp3"] });
+  await phone.addUrl("hyper://drive/music/");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, ["hyper://drive/music/"]);
+  assert.deepEqual(phone.kept, ["hyper://drive/music/"]);
+  assert.deepEqual(desktop.kept, []);
 });
 
 // A shared playlist whose drive did not answer said "No new songs found".
