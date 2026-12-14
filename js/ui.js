@@ -2132,8 +2132,15 @@
           const onProg = (e) => {
             count.textContent = t("{count} of {total}", { count: formatNumber(e.detail.done), total: formatNumber(e.detail.total) });
           };
+          // A drive that takes a while to answer is still being looked for,
+          // which a new one can take a minute to be.
+          const onLooking = () => { count.textContent = t("Still looking for someone who has this drive."); };
           ui.lib.addEventListener("progress", onProg);
-          cleanup = () => ui.lib.removeEventListener("progress", onProg);
+          ui.lib.addEventListener("looking", onLooking);
+          cleanup = () => {
+            ui.lib.removeEventListener("progress", onProg);
+            ui.lib.removeEventListener("looking", onLooking);
+          };
         },
         destroy() { if (cleanup) cleanup(); },
         onMenu() { ui.pop(); }, // import keeps going in the background
@@ -2166,15 +2173,22 @@
         const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : "";
         if (failed.code === "UNREACHABLE" && p2p) {
           // Inside PeerSky the protocol works, so nothing answering means
-          // nobody is seeding it right now.
+          // nobody is seeding it right now, or a new drive has not been found
+          // yet: the same import again a little later often works.
           const inPeerSky = /^(hyper|ipfs|ipns|peersky):$/i.test(location.protocol) ||
             typeof window.peerskyHyperAsset === "function";
+          let sub = t("This browser does not speak {scheme}://. Open PeerTunes inside PeerSky, or use an http link here.", { scheme });
+          if (inPeerSky) {
+            sub = scheme === "hyper"
+              ? t("Still looking for this drive. New drives can take a minute to show up, so try again shortly.")
+              : t("Nothing answered on {scheme}://. Nobody may be seeding it right now, or the link may be wrong.", { scheme });
+          }
           this.dialog({
             msg: t("Can't reach that URL"),
-            sub: inPeerSky
-              ? t("Nothing answered on {scheme}://. Nobody may be seeding it right now, or the link may be wrong.", { scheme })
-              : t("This browser does not speak {scheme}://. Open PeerTunes inside PeerSky, or use an http link here.", { scheme }),
-            buttons: [{ label: t("OK") }],
+            sub,
+            buttons: inPeerSky
+              ? [{ label: t("Try again"), action: () => this.runImport(fn, label) }, { label: t("OK") }]
+              : [{ label: t("OK") }],
           });
         } else if (failed.code === "EMPTY") {
           this.dialog({

@@ -87,6 +87,8 @@ PeerTunes shows the language PeerSky shows. PeerSky Mobile sets `window.peerskyT
 
 PeerTunes lists the folder with a `fetch` and the `Accept: application/json` header, the way hypercore-fetch answers with a JSON array of entries. It walks subfolders, reads only the byte ranges it needs for tags (with Range requests), and streams the audio straight from the drive when you play. If the server answers with an html index page instead of JSON, it reads the links from that, so a plain `python -m http.server` folder works too.
 
+A drive nobody has read before can take a while to answer, and its folders even longer. A subfolder that does not answer is asked again after 1, 2, 4 and 8 seconds while the rest of the walk goes on, and the sync screen says it is still looking for someone who has the drive. When nothing answered at all, it says "Still looking for this drive. New drives can take a minute to show up, so try again shortly." with a `Try again` that runs the same import, instead of "No songs found", which is kept for a folder that answered with no songs in it.
+
 ## Publish it p2p
 
 The whole app is static files with relative paths and plain scripts (no ES modules, so it runs from `file://` and older engines too). Put this folder in a hyperdrive and share the `hyper://` link, or ship it as a PeerSky p2p app at `peersky://p2p/peertunes/`. Your music folder can live in a second drive, then anyone with the share link has your mixtape and the player.
