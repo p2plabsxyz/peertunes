@@ -48,7 +48,7 @@ How the wheel works:
 
 To add music, go to `Add Music`:
 
-- `Open URL…` and paste a `hyper://` folder that has your songs
+- `Open URL…` and paste a `hyper://` folder that has your songs. Its songs also go under a playlist named after the folder, the way an imported share does, so it can be kept on the device from there
 - `Scan QR Code` to point the camera at a code holding a drive link or a shared playlist
 - `Upload Folder…` to pick a folder from your device
 - Or just drop files or a folder anywhere on the page
@@ -73,7 +73,7 @@ On the other end, opening the link in PeerSky asks before touching anything:
 - `Import` saves the songs and files them under a playlist with your name for it
 - Opening the same link again just opens the playlist, no double imports
 
-In PeerSky Mobile, `Keep On This Device…` on an imported playlist saves every song on the phone, so it plays with the network off. The screen counts them as they arrive ("12 of 20 on this device", with the song being saved), and says when all of them are in. A song counts only once all of it is on the phone. When the person who shared the playlist goes offline, it says the rest saves once they are back, and it carries on by itself when the playlist is opened again. The playlist row shows how many are on the phone, and each song has a mark: blue when it is on the phone, grey when it is not yet.
+In PeerSky, `Keep On This Device…` on an imported playlist, or on the playlist a `hyper://` folder from `Open URL…` makes, saves every song on the phone or the computer, so it plays with the network off. PeerSky Mobile keeps each imported folder on its own, and Settings, P2P Data lists it; removing it there takes its songs out of PeerTunes too, and nothing else does. PeerSky on a desktop keeps them when asked. The screen counts them as they arrive ("12 of 20 on this device", with the song being saved), and says when all of them are in. A song counts only once all of it is on the device. When the person who shared the playlist goes offline, it says the rest saves once they are back, and it carries on by itself when the playlist is opened again. The playlist row shows how many are on the device, and each song has a mark: blue when it is on the device, grey when it is not yet.
 
 Publishing needs PeerSky (that is where the drive writes live), on a desktop or a phone. On a phone the web view cannot fetch `hyper://`, so PeerSky gives the page `window.peerskyHyperWrite(url)`, which turns a `hyper://` address into one on the app's own server, and the writes go there. A phone shares the drive while PeerSky is open, and opens it again when PeerTunes starts. Outside PeerSky you can still share folders you synced from a URL. The app accepts `#playlist=` or `?playlist=` (and old `src=` links) with `hyper://`, `ipfs://`, `ipns://` and http(s) sources.
 
@@ -86,6 +86,8 @@ PeerTunes shows the language PeerSky shows. PeerSky Mobile sets `window.peerskyT
 ## Loading from hyper://
 
 PeerTunes lists the folder with a `fetch` and the `Accept: application/json` header, the way hypercore-fetch answers with a JSON array of entries. It walks subfolders, reads only the byte ranges it needs for tags (with Range requests), and streams the audio straight from the drive when you play. If the server answers with an html index page instead of JSON, it reads the links from that, so a plain `python -m http.server` folder works too.
+
+A drive nobody has read before can take a while to answer, and its folders even longer. A subfolder that does not answer is asked again after 1, 2, 4 and 8 seconds while the rest of the walk goes on, and the sync screen says it is still looking for someone who has the drive. When nothing answered at all, it says "Still looking for this drive. New drives can take a minute to show up, so try again shortly." with a `Try again` that runs the same import, instead of "No songs found", which is kept for a folder that answered with no songs in it.
 
 ## Publish it p2p
 

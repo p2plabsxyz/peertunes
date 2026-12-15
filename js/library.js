@@ -54,11 +54,30 @@
 
   // How many files are read at once while importing from a URL.
   const IMPORT_CONCURRENCY = 8;
-  // How often a subfolder that failed to list is tried again, and how long the
-  // wait grows each time.
-  const SUBFOLDER_RETRIES = 2;
-  const SUBFOLDER_RETRY_MS = 700;
+  // How often a subfolder that failed to list is tried again: after 1, 2, 4
+  // and 8 seconds, while the rest of the walk goes on. A folder deep in a
+  // drive nobody has read yet can take that long to answer.
+  const SUBFOLDER_RETRIES = 4;
+  const SUBFOLDER_RETRY_MS = 1000;
+  // A drive that has not answered by then is said to be looked for, which a
+  // new one can take a minute to be.
+  const LOOKING_AFTER_MS = 5000;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Nothing to import: a folder with no songs in it, or a drive that did not
+  // answer, all of it or the folders its songs are in. Those are told apart,
+  // since only the second is worth trying again.
+  function importError(url, state) {
+    const unanswered = Boolean(state && (state.rootError || state.partial));
+    const err = new Error(unanswered ? "url unreachable" : "no audio found");
+    err.code = unanswered ? "UNREACHABLE" : "EMPTY";
+    err.url = url;
+    return err;
+  }
+
+  // A folder of a drive, as opposed to one song in it: what can be filed
+  // under a playlist and kept on the device.
+  const isDriveFolder = (url) => /^hyper:\/\//i.test(url || "") && !PT.isAudioName(String(url).split(/[?#]/)[0]);
 
   function buildManifest(name, entries) {
     return {
@@ -600,9 +619,43 @@
       }).catch(() => {});
     }
 
+    // A source added again keeps what is known of it, kept on the device
+    // included. Writing it over lost that after the next restart.
     async _rememberSource(url) {
-      await idb(this.db, "sources", "readwrite", (s) => s.put({ url, added: Date.now() }));
-      if (!this.sources.find((s) => s.url === url)) this.sources.push({ url, added: Date.now() });
+      if (this.sources.some((s) => s.url === url)) return;
+      const source = { url, added: Date.now() };
+      await idb(this.db, "sources", "readwrite", (s) => s.put(source));
+      this.sources.push(source);
+    }
+
+    // The playlist a source's songs are filed under, made the first time when
+    // create is set. A Rescan adds to it, and never brings back one deleted.
+    async _fileUnder(sourceUrl, name, ids, create = true) {
+      let pl = Array.from(this.playlists.values()).find((p) => p.sourceUrl === sourceUrl);
+      if (!pl && !create) return null;
+      if (!pl) pl = await this.createPlaylist(name, { sourceUrl });
+      let grew = false;
+      for (const id of ids) {
+        if (!pl.trackIds.includes(id)) { pl.trackIds.push(id); grew = true; }
+      }
+      if (grew) await this._savePlaylist(pl);
+      return pl;
+    }
+
+    // Waits on a drive, and says it is still looked for once that takes a
+    // while: a drive nobody has read yet waits on PeerSky finding someone.
+    async _whileLooking(task) {
+      const hint = setTimeout(() => this._looking(), LOOKING_AFTER_MS);
+      try {
+        return await task();
+      } finally {
+        clearTimeout(hint);
+      }
+    }
+
+    // Tells whoever shows the import that the drive is still looked for.
+    _looking() {
+      this.dispatchEvent(new CustomEvent("looking"));
     }
 
     async addUrl(inputUrl, opts = {}) {
@@ -612,32 +665,29 @@
       this.busy = true;
       try {
         // A folder published by PeerTunes describes itself, so take the names
-        // from the manifest rather than reading every file to find them.
-        const share = await this.resolveShared(url).catch(() => null);
+        // from the manifest rather than reading every file to find them. The
+        // folder is walked once: a second walk after a first that found
+        // nothing only doubled the wait on a drive that had not answered.
         const state = {};
-        const files = share?.files?.length ? share.files : await this._collectUrls(url, state);
+        const share = await this.resolveShared(url, state).catch(() => null);
+        const files = share ? share.files : [];
         const meta = share?.meta || null;
-        if (!files.length) {
-          const err = new Error(state.rootError ? "url unreachable" : "no audio found");
-          err.code = state.rootError ? "UNREACHABLE" : "EMPTY";
-          err.url = url;
-          throw err;
-        }
+        if (!files.length) throw importError(url, state);
         const res = await this._importUrls(files, meta);
-        if (!res.ids.length && res.unreachable === files.length) {
-          const err = new Error("url unreachable");
-          err.code = "UNREACHABLE";
-          err.url = url;
-          throw err;
-        }
+        if (!res.ids.length && res.unreachable === files.length) throw importError(url, { rootError: true });
         // Remembered whichever way it went. A source every one of whose songs
         // was already here is still a source, and only remembering it when
         // something was new left it out of Rescan for good.
         if (remember) await this._rememberSource(url);
-        // A host that can keep a drive on the device does it now. Starting the
+        // A drive's folder goes under a playlist of its name, as a shared
+        // playlist does, which is where it is kept on the device from.
+        if (res.ids.length && isDriveFolder(url)) await this._fileUnder(url, share.name, res.ids, remember);
+        // A host that keeps every imported drive on the device, and lists them
+        // in its settings (PeerSky on a phone), does it now. Starting the
         // download while listings were still being read slowed them down, and
-        // nested folders came back empty.
-        if (res.ids.length && /^hyper:\/\//i.test(url) && typeof window.peerskyKeepOffline === "function") {
+        // nested folders came back empty. Anywhere else it is kept when asked.
+        if (res.ids.length && /^hyper:\/\//i.test(url) && typeof window.peerskyKeepOffline === "function" &&
+            typeof window.peerskyKeptFolders === "function") {
           Promise.resolve(window.peerskyKeepOffline(url))
             .then((kept) => (kept && kept.ok ? this.markSourceKept(url) : null))
             .catch(() => {});
@@ -653,15 +703,16 @@
 
     // ---- shares ----
 
-    // a share url is a folder with a playlist.json, a plain folder, or one file
-    async resolveShared(inputUrl) {
+    // a share url is a folder with a playlist.json, a plain folder, or one file.
+    // state says what did not answer, when nothing was found.
+    async resolveShared(inputUrl, state = {}) {
       const url = (inputUrl || "").trim();
       if (PT.isAudioName(url.split("?")[0])) {
         return { url, name: decodeSafe(url.split("/").pop() || tKey(SHARED_SONG)), files: [url] };
       }
       const base = url.endsWith("/") ? url : url + "/";
       try {
-        const res = await fetch(PT.mapP2p(base + MANIFEST_NAME), { headers: { Accept: "application/json" } });
+        const res = await this._whileLooking(() => fetch(PT.mapP2p(base + MANIFEST_NAME), { headers: { Accept: "application/json" } }));
         if (res.ok) {
           const manifest = parseManifest(await res.json());
           if (manifest) {
@@ -670,9 +721,10 @@
           }
         }
       } catch {}
-      const files = await this._collectUrls(url);
+      const files = await this._collectUrls(url, state);
+      // Named after its folder. A whole drive has no name but its key.
       const segs = base.split("/").filter(Boolean);
-      const name = decodeSafe(segs[segs.length - 1] || "") || tKey(SHARED_PLAYLIST);
+      const name = (segs.length > 2 && decodeSafe(segs[segs.length - 1])) || tKey(SHARED_PLAYLIST);
       return { url, name, files };
     }
 
@@ -680,17 +732,14 @@
     async importShared(url) {
       this.busy = true;
       try {
-        const share = await this.resolveShared(url);
-        if (!share.files.length) throw new Error("no audio found");
+        const state = {};
+        const share = await this.resolveShared(url, state);
+        if (!share.files.length) throw importError(share.url, state);
         const res = await this._importUrls(share.files, share.meta);
-        if (!res.ids.length) throw new Error("nothing imported");
-        let pl = Array.from(this.playlists.values()).find((p) => p.sourceUrl === share.url);
-        if (!pl) pl = await this.createPlaylist(share.name, { sourceUrl: share.url });
-        let grew = false;
-        for (const id of res.ids) {
-          if (!pl.trackIds.includes(id)) { pl.trackIds.push(id); grew = true; }
+        if (!res.ids.length) {
+          throw res.unreachable === share.files.length ? importError(share.url, { rootError: true }) : new Error("nothing imported");
         }
-        if (grew) await this._savePlaylist(pl);
+        const pl = await this._fileUnder(share.url, share.name, res.ids);
         await this._rememberSource(share.url);
         return { added: res.added, found: res.ids.length, playlist: pl };
       } finally {
@@ -836,15 +885,21 @@
         return found;
       }
       const seen = new Set();
-      const queue = [{ url: rootUrl.endsWith("/") ? rootUrl : rootUrl + "/", depth: 0, tries: 0 }];
+      const queue = [{ url: rootUrl.endsWith("/") ? rootUrl : rootUrl + "/", depth: 0, tries: 0, at: 0 }];
       while (queue.length && found.length < 5000) {
         const item = queue.shift();
         if ((!item.tries && seen.has(item.url)) || item.depth > 6) continue;
         seen.add(item.url);
-        if (item.tries) await sleep(SUBFOLDER_RETRY_MS * item.tries);
+        // A folder tried again waits out what is left of its pause. Listing
+        // the other folders in the meantime used up the rest of it.
+        const wait = item.at - Date.now();
+        if (wait > 0) {
+          this._looking();
+          await sleep(wait);
+        }
         let entries;
         try {
-          entries = await this._listDir(item.url);
+          entries = item.depth ? await this._listDir(item.url) : await this._whileLooking(() => this._listDir(item.url));
         } catch (err) {
           // maybe it was a file url without extension after all
           if (item.depth === 0) {
@@ -855,7 +910,7 @@
             // A folder deep in a drive nobody has read yet can time out while
             // its parent answered. It goes to the back of the queue for
             // another go, instead of its songs going missing until a Rescan.
-            queue.push({ ...item, tries: item.tries + 1 });
+            queue.push({ ...item, tries: item.tries + 1, at: Date.now() + SUBFOLDER_RETRY_MS * 2 ** item.tries });
           } else {
             state.partial = true;
           }
@@ -915,10 +970,13 @@
     // ---- folders the host keeps on the device ----
 
     // On the phone every imported hyper:// folder is kept on the device. One
-    // that was kept and no longer is was removed there, in Settings, P2P Data,
-    // so its songs go too and the library only lists what is still here. A
-    // folder is marked once the host reports it kept, so one that never was is
-    // left alone. A host that cannot keep folders has no peerskyKeptFolders.
+    // the person removed there, in Settings, P2P Data, takes its songs with
+    // it, so the library only lists what is still here. Only a removal does:
+    // a folder the host does not list (a list it could not read, a link
+    // spelled another way, a drive not reached yet after a restart) keeps
+    // its songs, which a check as the app opens used to wipe. A folder is
+    // marked once the host reports it kept, so one that never was is left
+    // alone. A host that cannot keep folders has no peerskyKeptFolders.
     async syncKeptSources() {
       if (typeof window === "undefined" || typeof window.peerskyKeptFolders !== "function") return 0;
       const hyper = this.sources.filter((s) => /^hyper:\/\//i.test(s.url || ""));
@@ -926,11 +984,12 @@
       const res = await Promise.resolve(window.peerskyKeptFolders(hyper.map((s) => s.url))).catch(() => null);
       if (!res || !res.ok || !Array.isArray(res.kept)) return 0;
       const kept = new Set(res.kept);
+      const removedThere = new Set(Array.isArray(res.removed) ? res.removed : []);
       let removed = 0;
       for (const source of hyper) {
         if (kept.has(source.url)) {
           if (!source.kept) await this._markKept(source);
-        } else if (source.kept) {
+        } else if (source.kept && removedThere.has(source.url)) {
           removed += await this.forgetSource(source.url);
         }
       }

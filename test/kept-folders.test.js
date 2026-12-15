@@ -5,12 +5,16 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { Library } = require("../js/library.js");
 
-test("a folder that was kept and no longer is takes its songs with it", async (t) => {
+test("a folder removed in PeerSky's settings takes its songs with it", async (t) => {
   const asked = [];
   global.window = {
     peerskyKeptFolders: async (urls) => {
       asked.push(urls);
-      return { ok: true, kept: urls.filter((url) => url !== "hyper://c/removed/" && url !== "hyper://d/never-kept/") };
+      return {
+        ok: true,
+        kept: urls.filter((url) => url !== "hyper://c/removed/" && url !== "hyper://d/never-kept/"),
+        removed: ["hyper://c/removed/", "hyper://d/never-kept/"],
+      };
     },
   };
   t.after(() => { delete global.window; });
@@ -33,6 +37,23 @@ test("a folder that was kept and no longer is takes its songs with it", async (t
   assert.deepEqual(lib.marked, ["hyper://b/new/"]);
 });
 
+// The library emptied after a restart: the check as the app opened found the
+// folder missing from what the phone listed (spelled another way, a list it
+// could not read, a drive not reached yet) and took that as a removal.
+test("a kept folder the host does not list keeps its songs", async (t) => {
+  global.window = { peerskyKeptFolders: async () => ({ ok: true, kept: [] }) };
+  t.after(() => { delete global.window; });
+  const lib = {
+    sources: [{ url: "hyper://a/just%20again/", kept: true }, { url: "hyper://b/", kept: true }],
+    async _markKept() { throw new Error("not expected"); },
+    async forgetSource() { throw new Error("not expected"); },
+  };
+  assert.equal(await Library.prototype.syncKeptSources.call(lib), 0);
+  global.window = { peerskyKeptFolders: async () => ({ ok: true, kept: [], removed: "hyper://a/just%20again/" }) };
+  assert.equal(await Library.prototype.syncKeptSources.call(lib), 0);
+  assert.equal(lib.sources.every((s) => s.kept), true);
+});
+
 test("every song stays when the host cannot say, or is not PeerSky", async (t) => {
   t.after(() => { delete global.window; });
   const lib = {
@@ -47,6 +68,25 @@ test("every song stays when the host cannot say, or is not PeerSky", async (t) =
   assert.equal(await Library.prototype.syncKeptSources.call(lib), 0);
   global.window = { peerskyKeptFolders: async () => { throw new Error("gone"); } };
   assert.equal(await Library.prototype.syncKeptSources.call(lib), 0);
+});
+
+// Adding a folder again wrote its source over, and the mark that it is kept
+// was gone after the next restart.
+test("a source added again keeps what is known of it", async () => {
+  const written = [];
+  const kept = { url: "hyper://a/music/", added: 1, kept: true };
+  const lib = {
+    sources: [kept],
+    db: {
+      transaction: () => ({
+        objectStore: () => ({ put: (value) => { written.push(value); return {}; } }),
+        set oncomplete(fn) { fn(); },
+      }),
+    },
+  };
+  await Library.prototype._rememberSource.call(lib, "hyper://a/music/");
+  assert.deepEqual(written, []);
+  assert.deepEqual(lib.sources, [kept]);
 });
 
 test("a folder counts as kept the moment PeerSky says it keeps it", async () => {

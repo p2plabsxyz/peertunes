@@ -317,15 +317,21 @@
           label: t("Import"), action: async () => {
             let first = null;
             await ui.runImport(async () => {
-              let added = 0, found = 0;
+              let added = 0, found = 0, failed = null;
               for (const u of urls) {
                 try {
                   const res = await library.importShared(u);
                   added += res.added;
                   found += res.found;
                   if (!first) first = res.playlist;
-                } catch (err) { console.warn(err); }
+                } catch (err) {
+                  console.warn(err);
+                  failed = failed || err;
+                }
               }
+              // Nothing came in: say why, a drive not found yet included, as
+              // an import of one link does, rather than "No new songs found".
+              if (!added && !found && failed) throw failed;
               return { added, found };
             }, t("Syncing"));
             if (first) openPlaylist(first);
