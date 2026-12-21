@@ -1015,16 +1015,6 @@
             }
             return row;
           }));
-          rows.push({
-            label: t("Delete Playlist…"), dim: true, action: () => ui.dialog({
-              msg: t("Delete {name}?", { name: p.name }),
-              sub: t("The songs stay in your library."),
-              buttons: [
-                { label: t("Delete"), action: () => ui.lib.deletePlaylist(id).then(() => ui.popIf("playlist")) },
-                { label: t("Cancel") },
-              ],
-            }),
-          });
           return rows;
         },
         onRender: () => { if (screen.keepId) ui._watchKept(); },
@@ -1076,6 +1066,16 @@
           rows.push({ label: t("Keep On This Device…"), dim: true, action: () => this.keepPlaylistOffline(p) });
         }
       }
+      rows.push({
+        label: t("Delete Playlist…"), dim: true, action: () => this.dialog({
+          msg: t("Delete {name}?", { name: p.name }),
+          sub: t("The songs stay in your library."),
+          buttons: [
+            { label: t("Delete"), action: () => this.lib.deletePlaylist(p.id).then(() => this.popIf("playlist")) },
+            { label: t("Cancel") },
+          ],
+        }),
+      });
       return rows;
     }
 
